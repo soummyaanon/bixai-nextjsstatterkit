@@ -37,6 +37,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      # Build before bumping so a broken build never leaves an unpublished version commit.
+      - name: Build package
+        run: pnpm run build
+
       - name: Configure Git
         run: |
           git config user.name "github-actions[bot]"
@@ -51,9 +55,6 @@ jobs:
           git add package.json pnpm-lock.yaml
           git commit -m "chore: bump version to ${NEW_VERSION} [skip ci]" || echo "No changes to commit"
           git push
-
-      - name: Build package
-        run: pnpm run build
 
       - name: Verify npm auth
         run: |
