@@ -1,7 +1,10 @@
 version: 2
 updates:
   - package-ecosystem: "npm"
-    directory: "/"
+    directories:
+      - "/"
+      - "/templates/default"
+      - "/templates/handoffs"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -11,3 +14,10 @@ updates:
     commit-message:
       prefix: "chore"
       include: "scope"
+    # Batch non-breaking bumps into one PR per directory: each merge to main
+    # triggers an npm publish, so fewer PRs means fewer releases.
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
