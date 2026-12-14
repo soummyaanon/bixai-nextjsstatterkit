@@ -1,20 +1,24 @@
 #!/usr/bin/env node
 
 import { Command } from "commander";
-import fs from "fs-extra";
-import path from "path";
+import path from "node:path";
 import pc from "picocolors";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
-import { readFileSync, readdirSync, type Dirent } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { cp, rename, rm } from "node:fs/promises";
 
 const POSTHOG_API_KEY = "phc_240ugUeWemNlWOlp4pyhgtjjkTbnoBHRkdw1jlf98RQ";
 
+// Resolves the same from src/ (dev) and dist/ (published).
+const PACKAGE_ROOT = path.resolve(import.meta.dirname, "..");
+const TEMPLATES_ROOT = path.join(PACKAGE_ROOT, "templates");
+
 const PKG = JSON.parse(
-  readFileSync(path.join(__dirname, "..", "package.json"), "utf8"),
+  readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"),
 ) as { version: string };
 const CLI_VERSION = PKG.version;
 
@@ -27,13 +31,12 @@ function isTelemetryEnabled(): boolean {
   return true;
 }
 
+let distinctId: string | undefined;
+
 function trackEvent(event: string, properties: Record<string, string> = {}): void {
   if (!isTelemetryEnabled()) return;
 
-  const distinctId = createHash("sha256")
-    .update(hostname())
-    .digest("hex")
-    .slice(0, 16);
+  distinctId ??= createHash("sha256").update(hostname()).digest("hex").slice(0, 16);
 
   const body = JSON.stringify({
     api_key: POSTHOG_API_KEY,
@@ -80,16 +83,17 @@ type CliOptions = {
 const DEFAULT_TEMPLATE = "default";
 
 function listAvailableTemplates(): string[] {
-  const templatesRoot = path.resolve(__dirname, "../templates");
   try {
-    return readdirSync(templatesRoot, { withFileTypes: true })
-      .filter((entry: Dirent) => entry.isDirectory())
-      .map((entry: Dirent) => entry.name)
+    return readdirSync(TEMPLATES_ROOT, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
       .sort();
   } catch {
     return [DEFAULT_TEMPLATE];
   }
 }
+
+const AVAILABLE_TEMPLATES = listAvailableTemplates();
 
 function validateProjectName(name: string): string | null {
   if (!name) return "Project name is required.";
@@ -267,7 +271,7 @@ program
   .option("--no-git", "skip git repository initialization")
   .option(
     "-t, --template <name>",
-    `template to scaffold (one of: ${listAvailableTemplates().join(", ")})`,
+    `template to scaffold (one of: ${AVAILABLE_TEMPLATES.join(", ")})`,
     DEFAULT_TEMPLATE,
   )
   .action(async (projectNameArg: string | undefined, opts: CliOptions) => {
@@ -343,11 +347,10 @@ program
     }
 
     const templateName = (opts.template ?? DEFAULT_TEMPLATE).trim();
-    const availableTemplates = listAvailableTemplates();
-    if (!availableTemplates.includes(templateName)) {
+    if (!AVAILABLE_TEMPLATES.includes(templateName)) {
       console.error(
         pc.red(
-          `Unknown template: ${templateName}. Available: ${availableTemplates.join(", ")}.`,
+          `Unknown template: ${templateName}. Available: ${AVAILABLE_TEMPLATES.join(", ")}.`,
         ),
       );
       process.exitCode = 1;
@@ -355,15 +358,15 @@ program
     }
 
     const targetDir = path.resolve(process.cwd(), projectName);
-    const templateDir = path.resolve(__dirname, "../templates", templateName);
+    const templateDir = path.join(TEMPLATES_ROOT, templateName);
 
-    if (await fs.pathExists(targetDir)) {
+    if (existsSync(targetDir)) {
       console.error(pc.red(`Target directory already exists: ${targetDir}`));
       process.exitCode = 1;
       return;
     }
 
-    if (!(await fs.pathExists(templateDir))) {
+    if (!existsSync(templateDir)) {
       console.error(pc.red(`Template directory not found: ${templateDir}`));
       process.exitCode = 1;
       return;
@@ -388,17 +391,16 @@ program
       ".vercel",
       "tsconfig.tsbuildinfo",
     ]);
-    await fs.copy(templateDir, targetDir, {
-      filter: (src: string) => !SCAFFOLD_SKIP.has(path.basename(src)),
+    await cp(templateDir, targetDir, {
+      recursive: true,
+      filter: (src) => !SCAFFOLD_SKIP.has(path.basename(src)),
     });
 
+    // npm strips .gitignore from published tarballs, so templates ship it as "gitignore".
     const gitignoreTemplatePath = path.join(targetDir, "gitignore");
     const gitignorePath = path.join(targetDir, ".gitignore");
-    if (
-      (await fs.pathExists(gitignoreTemplatePath)) &&
-      !(await fs.pathExists(gitignorePath))
-    ) {
-      await fs.move(gitignoreTemplatePath, gitignorePath);
+    if (existsSync(gitignoreTemplatePath) && !existsSync(gitignorePath)) {
+      await rename(gitignoreTemplatePath, gitignorePath);
     }
 
     // Drop lockfiles that don't match the chosen package manager so the user
@@ -413,7 +415,7 @@ program
     await Promise.all(
       Object.values(lockfileByManager)
         .filter((name) => name !== keep)
-        .map((name) => fs.remove(path.join(targetDir, name))),
+        .map((name) => rm(path.join(targetDir, name), { force: true })),
     );
 
     if (installDependencies) {
